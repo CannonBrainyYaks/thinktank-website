@@ -189,9 +189,40 @@ $('export').onclick=()=>downloadBlob(new Blob([JSON.stringify({version:2,state})
 $('import').onchange=async e=>{const file=e.target.files[0];e.target.value='';if(!file)return;try{const x=JSON.parse(await file.text());if(x.version!==2||!Array.isArray(x.state?.expenses)||!Array.isArray(x.state?.requests)||!x.state.prefs)throw Error('Not a valid backup');if(x.state.expenses.some(e=>!/^[a-zA-Z0-9_-]{1,100}$/.test(e.id)||!validBudget(e.account)||!Number.isInteger(e.amount)||e.amount<=0||!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(e.src)||!Number.isFinite(e.width)||!Number.isFinite(e.height)||e.width<1||e.height<1||!['open','waiting','paid'].includes(e.status)))throw Error('Invalid expense data');if(!confirm('Restore this backup? It replaces the expenses currently saved in this browser.'))return;await change(s=>{s.expenses=x.state.expenses;s.requests=x.state.requests;s.prefs=x.state.prefs})}catch(err){alert('Could not restore: '+err.message)}};
 // Small self-contained PDF writer. Form text and rules are vector; receipt photos are JPEGs.
 function pdfBytes(es,s,mode='combined'){const enc=new TextEncoder(),ascii=v=>enc.encode(v),join=arr=>{const n=arr.reduce((a,b)=>a+b.length,0);const v=new Uint8Array(n);let p=0;for(const b of arr){v.set(b,p);p+=b.length}return v},binary=data=>Uint8Array.from(atob(data.slice(data.indexOf(',')+1)),c=>c.charCodeAt(0)),objects=[null,null,null],pages=[],pdfStr=v=>'('+String(v??'').replace(/[\u2018\u2019]/g,"'").replace(/[\u2013\u2014]/g,'-').replace(/[^\x20-\x7E]/g,'?').replace(/[\\()]/g,m=>'\\'+m)+')',num=v=>Number(v.toFixed(4)),add=v=>{objects.push(typeof v==='string'?ascii(v):v);return objects.length-1},stream=(dict,data)=>join([ascii('<< '+dict+' /Length '+data.length+' >>\nstream\n'),data,ascii('\nendstream')]),image=(src,w,h,gray=false)=>add(stream('/Type /XObject /Subtype /Image /Width '+w+' /Height '+h+' /ColorSpace /'+(gray?'DeviceGray':'DeviceRGB')+' /BitsPerComponent 8 /Filter /DCTDecode',binary(src))),fonts=FORM_FONTS.map(name=>add('<< /Type /Font /Subtype /Type1 /BaseFont /'+name+' /Encoding /WinAnsiEncoding >>'));
-function page(im,commands){let content=add(stream('',ascii(commands))),id=add('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << '+fonts.map((f,i)=>'/F'+(i+1)+' '+f+' 0 R').join(' ')+' >> '+(im?'/XObject << /Im '+im+' 0 R >>':'')+' >> /Contents '+content+' 0 R >>');pages.push(id)}
+function page(images,commands){const ims=images||[];let content=add(stream('',ascii(commands))),id=add('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << '+fonts.map((f,i)=>'/F'+(i+1)+' '+f+' 0 R').join(' ')+' >> '+(ims.length?'/XObject << '+ims.map((im,i)=>'/Im'+i+' '+im+' 0 R').join(' ')+' >>':'')+' >> /Contents '+content+' 0 R >>');pages.push(id)}
 function txt(x,y,v,size,rotation=0,font=1){const a=Math.cos(rotation*Math.PI/180),b=Math.sin(rotation*Math.PI/180);return 'BT /F'+font+' '+num(size)+' Tf 0 g '+num(a)+' '+num(b)+' '+num(-b)+' '+num(a)+' '+num(x)+' '+num(y)+' Tm '+pdfStr(v)+' Tj ET\n'}
-for(const group of groupExpenses(es)){if(mode!=='receipts'){let cmd='0 g 0 G\n';for(const o of formArtwork(group,s)){if(o.kind==='line')cmd+=num(o.w)+' w '+num(o.x)+' '+num(792-o.y)+' m '+num(o.x2)+' '+num(792-o.y2)+' l S\n';else if(o.kind==='rect')cmd+=num(o.stroke)+' w '+num(o.x)+' '+num(792-o.y-o.h)+' '+num(o.w)+' '+num(o.h)+' re '+(o.fill?'f':'S')+'\n';else cmd+=txt(o.x,792-o.y,o.v,o.sz,0,o.font)}page(null,cmd)}if(mode!=='forms')for(const e of group){const im=image(e.src,e.width,e.height);const sc=Math.min(540/e.width,668/e.height),w=e.width*sc,h=e.height*sc;let c=txt(36,767,'Receipt: '+e.vendor.slice(0,65)+' | Requested '+money(e.amount),12)+txt(36,749,dateText(e.date)+' | '+expenseBudget(e).slice(0,60)+' | '+ledgerCode(e).slice(0,24),10)+txt(36,734,'Receipt total: '+(Number.isInteger(e.originalAmount)?money(e.originalAmount):'Not recorded')+' | Reimbursement requested: '+money(e.amount),10)+txt(36,719,e.description.slice(0,95),10);c+='q '+num(w)+' 0 0 '+num(h)+' '+num((612-w)/2)+' '+num(28+(668-h)/2)+' cm /Im Do Q\n';page(im,c)}}
+
+function receiptPages(list){
+ const margin=30,gap=16,pageW=612,pageH=792,header=74,usableW=pageW-2*margin,usableH=pageH-2*margin;
+ const single=[{x:margin,y:margin,w:usableW,h:usableH}],side=[{x:margin,y:margin,w:(usableW-gap)/2,h:usableH},{x:margin+(usableW+gap)/2,y:margin,w:(usableW-gap)/2,h:usableH}],stack=[{x:margin,y:margin+(usableH+gap)/2,w:usableW,h:(usableH-gap)/2},{x:margin,y:margin,w:usableW,h:(usableH-gap)/2}];
+ function scale(e,b){return Math.min((b.w-8)/e.width,(b.h-header-4)/e.height)}
+ function quality(e,b){return scale(e,b)/scale(e,single[0])}
+ function score(es,boxes){const q=es.map((e,i)=>quality(e,boxes[i]));return Math.min(...q)*2+q.reduce((a,b)=>a+b,0)}
+ function fits(es,boxes){return es.every((e,i)=>{const sc=scale(e,boxes[i]),base=scale(e,single[0]);return sc/base>=.49&&(Math.min(e.width,e.height)*sc>=128||Math.min(e.width,e.height)*base<128)})}
+ function drawReceipt(e,b,i){
+  const x=b.x+4,top=b.y+b.h,w=b.w-8;let c='';
+  const fit=(v,y,size=9,font=1)=>{v=String(v??'');const width=formWidth(v,font,size);c+=txt(x,y,v,width>w?size*w/width:size,0,font)};
+  fit('Receipt: '+String(e.vendor||'').slice(0,80),top-12,11,6);
+  fit('Requested '+money(e.amount)+'  |  Receipt total: '+(Number.isInteger(e.originalAmount)?money(e.originalAmount):'Not recorded'),top-26,9);
+  fit(dateText(e.date)+'  |  GL: '+(ledgerCode(e)===OTHER?'Unspecified':ledgerCode(e)),top-38);
+  fit('Budget: '+expenseBudget(e),top-49);
+  const desc=String(e.description||'').trim().slice(0,150),words=desc.split(/\s+/);let a='',rest=[];
+  for(const word of words){const test=a?a+' '+word:word;if(rest.length||(a&&formWidth(test,1,9)>w))rest.push(word);else a=test}
+  if(a)fit(a,top-60);if(rest.length)fit(rest.join(' '),top-71);
+  const sc=scale(e,b),iw=e.width*sc,ih=e.height*sc,ix=b.x+(b.w-iw)/2,iy=b.y+2+(b.h-header-4-ih)/2;
+  c+='q '+num(iw)+' 0 0 '+num(ih)+' '+num(ix)+' '+num(iy)+' cm /Im'+i+' Do Q\n';
+  return c
+ }
+ for(let i=0;i<list.length;){
+  let es=[list[i]],boxes=single;
+  if(i+1<list.length){const pair=list.slice(i,i+2),choices=[side,stack].filter(b=>fits(pair,b));if(choices.length){choices.sort((a,b)=>score(pair,b)-score(pair,a));es=pair;boxes=choices[0]}}
+  let commands='';const ims=es.map((e,k)=>{commands+=drawReceipt(e,boxes[k],k);return image(e.src,e.width,e.height)});
+  if(es.length===2){commands+='0.8 G 0.4 w '+(boxes===side?'306 30 m 306 762 l S\n':'30 396 m 582 396 l S\n')+'0 G\n'}
+  page(ims,commands);i+=es.length
+ }
+}
+for(const group of groupExpenses(es)){if(mode!=='receipts'){let cmd='0 g 0 G\n';for(const o of formArtwork(group,s)){if(o.kind==='line')cmd+=num(o.w)+' w '+num(o.x)+' '+num(792-o.y)+' m '+num(o.x2)+' '+num(792-o.y2)+' l S\n';else if(o.kind==='rect')cmd+=num(o.stroke)+' w '+num(o.x)+' '+num(792-o.y-o.h)+' '+num(o.w)+' '+num(o.h)+' re '+(o.fill?'f':'S')+'\n';else cmd+=txt(o.x,792-o.y,o.v,o.sz,0,o.font)}page(null,cmd)}if(mode==='combined')receiptPages(group)}
+if(mode==='receipts')receiptPages(es);
 objects[1]=ascii('<< /Type /Catalog /Pages 2 0 R >>');objects[2]=ascii('<< /Type /Pages /Count '+pages.length+' /Kids ['+pages.map(i=>i+' 0 R').join(' ')+'] >>');let parts=[ascii('%PDF-1.4\n%\xC2\xA3\xC2\xB5\xC2\xA5\n')],offset=parts[0].length,offsets=[0];for(let i=1;i<objects.length;i++){const chunk=join([ascii(i+' 0 obj\n'),objects[i],ascii('\nendobj\n')]);offsets.push(offset);offset+=chunk.length;parts.push(chunk)}parts.push(ascii('xref\n0 '+objects.length+'\n0000000000 65535 f \n'+offsets.slice(1).map(x=>String(x).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size '+objects.length+' /Root 1 0 R >>\nstartxref\n'+offset+'\n%%EOF\n'));return join(parts)}
 async function downloadRequest(es,s,id,mode='combined'){try{const bytes=pdfBytes(es,s,mode);const label=mode==='receipts'?'Cannon_Receipt_Document':mode==='forms'?'Cannon_Check_Request':'Cannon_Check_Request_and_Receipts';downloadBlob(new Blob([bytes],{type:'application/pdf'}),label+'_'+s.requestDate+'_'+id.slice(-6)+'.pdf')}catch(err){alert('Unable to create PDF: '+err.message)}}
 init();
