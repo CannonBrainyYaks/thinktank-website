@@ -11,9 +11,9 @@ const yearFrom=p=>p.title.match(/\((\d{4})(?: [^)]*)?\)/)?.[1]||p.extract?.match
 const isFilm=p=>/\bfilm\b/i.test(p.description||'')||/\b(?:is|was)\s+(?:an?\s+)?(?:[^.]{0,85}?)\bfilm\b/i.test(p.extract||'')||/\bfilm\)/i.test(p.title||'');
 const clean=(s,n=500)=>String(s||'').trim().slice(0,n);
 function short(s){const str=String(s||'').replace(/\s+/g,' ').trim();const sentences=str.match(/[^.!?]+[.!?]+(?:\s|$)|[^.!?]+$/g)||[str];let out='';for(const v of sentences){if((out+v).trim().split(/\s+/).length>70)break;out+=v;if(out.trim().split(/\s+/).length>35)break;}if(out.trim())return out.trim();return str.split(/\s+/).slice(0,55).join(' ')+'…';}
-const wpParams={action:'query',format:'json',formatversion:'2',prop:'extracts|pageprops|pageimages|description|info',exintro:'1',explaintext:'1',exsentences:'4',exlimit:'max',piprop:'thumbnail',pithumbsize:'400',pilicense:'free',inprop:'url'};
+const wpParams={action:'query',format:'json',formatversion:'2',prop:'extracts|pageprops|pageimages|info',exintro:'1',explaintext:'1',exsentences:'4',exlimit:'max',piprop:'thumbnail',pithumbsize:'400',pilicense:'free',inprop:'url'};
 async function search(term){
- const y=term.match(/\b(18\d{2}|19\d{2}|20\d{2})\)?$/)?.[1]||'', name=y?term.replace(/\s*\(?\d{4}\)?$/,'').trim():term;
+ const y=term.match(/\s*\((18\d{2}|19\d{2}|20\d{2})\)\s*$/)?.[1]||'', name=y?term.replace(/\s*\(\d{4}\)\s*$/,'').trim():term;
  const [w,a]=await Promise.allSettled([json(query(wiki,{...wpParams,generator:'search',gsrsearch:name+(y?' '+y:'')+' film',gsrlimit:'10',gsrnamespace:'0'})),json(query('https://itunes.apple.com/search',{term:name,media:'movie',entity:'movie',country:'US',limit:'12'}))]);
  let wikiPages=w.status==='fulfilled'?(w.value.query?.pages||[]).sort((a,b)=>(a.index||0)-(b.index||0)):[];
  const apple=a.status==='fulfilled'?(a.value.results||[]).filter(x=>x.kind==='feature-movie'||x.wrapperType==='track'):[];
@@ -44,7 +44,7 @@ async function detail(id,appleId,title,year){
  const rtId=claim(e,'P1258')[0];
  let synopsis=short(apple?.shortDescription||apple?.longDescription||p?.extract||'');
  const facts={title:p?baseTitle(p.title):apple.trackName,release:date||String(apple?.releaseDate||'').slice(0,10),runtime:Math.round(Number(apple?.trackTimeMillis||0)/60000)||Number(claim(e,'P2047')[0]?.amount)||'',mpa:apple?.contentAdvisoryRating||'',genre:names('P136')||apple?.primaryGenreName||'',cast:names('P161'),synopsis,poster:p?.thumbnail?.source||apple?.artworkUrl100||'',critics:rt,audience:aud,rtSource:typeof rtId==='string'&&/^[a-zA-Z0-9_/-]+$/.test(rtId)?'https://www.rottentomatoes.com/'+rtId:'',stream:apple?.trackViewUrl?'Apple TV listing (availability may vary)':'',source:p?.fullurl||apple?.trackViewUrl||'',storeUrl:apple?.trackViewUrl||'',synopsisSource:apple?.shortDescription||apple?.longDescription?'Apple TV':'Wikipedia',aiSynopsis:false,lookupId:id,lookupYear:yearFrom(p||{title:'',extract:''})||String(apple?.releaseDate||'').slice(0,4)};
- if(!p&&facts.cast===''){try{const ws=await search(facts.title+(facts.lookupYear?' '+facts.lookupYear:''));const match=ws.find(r=>r.id.startsWith('wiki:')&&norm(r.title)===norm(facts.title)&&(!r.year||r.year===facts.lookupYear));if(match)return await detail(match.id,apple?.trackId,facts.title,facts.lookupYear);}catch{}}
+ if(!p&&facts.cast===''){try{const ws=await search(facts.title+(facts.lookupYear?' ('+facts.lookupYear+')':''));const match=ws.find(r=>r.id.startsWith('wiki:')&&norm(r.title)===norm(facts.title)&&(!r.year||r.year===facts.lookupYear));if(match)return await detail(match.id,apple?.trackId,facts.title,facts.lookupYear);}catch{}}
  return facts;
 }
 Deno.serve(async req=>{
