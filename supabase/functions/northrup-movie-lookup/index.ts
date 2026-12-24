@@ -21,12 +21,19 @@ async function search(term){
  let matches=wikiPages.filter(p=>norm(p.name)===norm(name)||norm(p.title)===norm(name));
  if(y)matches=matches.filter(p=>!p.year||p.year===y);
  if(!matches.length)matches=wikiPages.filter(p=>!y||!p.year||p.year===y).slice(0,5);
- const records=matches.map(p=>{const match=apple.find(x=>norm(x.trackName)===norm(p.name)&&(!p.year||String(x.releaseDate||'').slice(0,4)===p.year));return {id:'wiki:'+p.pageid,title:p.name,year:p.year||String(match?.releaseDate||'').slice(0,4),appleId:match?.trackId||null,label:p.title,poster:p.thumbnail?.source||match?.artworkUrl100||'',source:p.fullurl||'https://en.wikipedia.org/?curid='+p.pageid};});
+ const records=matches.map(p=>{const match=apple.find(x=>norm(x.trackName)===norm(p.name)&&(!p.year||String(x.releaseDate||'').slice(0,4)===p.year));return {id:'wiki:'+p.pageid,title:p.name,year:p.year||String(match?.releaseDate||'').slice(0,4),appleId:match?.trackId||null,label:p.title,poster:match?.artworkUrl100||p.thumbnail?.source||'',source:p.fullurl||'https://en.wikipedia.org/?curid='+p.pageid};});
  for(const x of apple){const year=String(x.releaseDate||'').slice(0,4);if(y&&year!==y)continue;if(norm(x.trackName)!==norm(name)&&records.length)continue;if(records.some(r=>norm(r.title)===norm(x.trackName)&&(!r.year||r.year===year)))continue;records.push({id:'apple:'+x.trackId,title:x.trackName,year,label:x.trackName,appleId:x.trackId,poster:x.artworkUrl100||'',source:x.trackViewUrl||''});}
  return records.slice(0,6);
 }
 const claim=(e,k)=>((e?.claims?.[k]||[]).filter(x=>x.rank!=='deprecated').map(x=>x.mainsnak?.datavalue?.value).filter(Boolean));
 const entIds=(e,k)=>claim(e,k).map(x=>x.id).filter(x=>/^Q\d+$/.test(x||''));
+async function posterLookup(title,year){
+ const data=await json(query('https://itunes.apple.com/search',{term:title,media:'movie',entity:'movie',country:'US',limit:'20'}));
+ const exact=(data.results||[]).filter(x=>norm(x.trackName)===norm(title)&&x.artworkUrl100&&x.trackViewUrl);
+ const filtered=year?exact.filter(x=>String(x.releaseDate||'').slice(0,4)===year):exact;
+ const match=filtered[0];if(!match||!year&&new Set(filtered.map(x=>String(x.releaseDate||'').slice(0,4))).size>1)return {poster:'',storeUrl:''};
+ return {poster:match.artworkUrl100,storeUrl:match.trackViewUrl};
+}
 async function detail(id,appleId,title,year){
  let p=null,apple=null;
  if(id.startsWith('wiki:')){const data=await json(query(wiki,{...wpParams,pageids:id.slice(5)}));p=data.query?.pages?.[0];if(!p||!isFilm(p))throw new Error('This result is not a verified film.');}
@@ -43,7 +50,8 @@ async function detail(id,appleId,title,year){
  const rt=rtScore('Q108403393'),aud=rtScore('Q131100566');
  const rtId=claim(e,'P1258')[0];
  let synopsis=short(apple?.shortDescription||apple?.longDescription||p?.extract||'');
- const facts={title:p?baseTitle(p.title):apple.trackName,release:date||String(apple?.releaseDate||'').slice(0,10),runtime:Math.round(Number(apple?.trackTimeMillis||0)/60000)||Number(claim(e,'P2047')[0]?.amount)||'',mpa:apple?.contentAdvisoryRating||'',genre:names('P136')||apple?.primaryGenreName||'',cast:names('P161'),synopsis,poster:p?.thumbnail?.source||apple?.artworkUrl100||'',critics:rt,audience:aud,rtSource:typeof rtId==='string'&&/^[a-zA-Z0-9_/-]+$/.test(rtId)?'https://www.rottentomatoes.com/'+rtId:'',stream:apple?.trackViewUrl?'Apple TV listing (availability may vary)':'',source:p?.fullurl||apple?.trackViewUrl||'',storeUrl:apple?.trackViewUrl||'',synopsisSource:apple?.shortDescription||apple?.longDescription?'Apple TV':'Wikipedia',aiSynopsis:false,lookupId:id,lookupYear:yearFrom(p||{title:'',extract:''})||String(apple?.releaseDate||'').slice(0,4)};
+ const commonsPoster=claim(e,'P3383')[0];const freePoster=typeof commonsPoster==='string'?'https://commons.wikimedia.org/wiki/Special:FilePath/'+encodeURIComponent(commonsPoster)+'?width=350':'';
+ const facts={title:p?baseTitle(p.title):apple.trackName,release:date||String(apple?.releaseDate||'').slice(0,10),runtime:Math.round(Number(apple?.trackTimeMillis||0)/60000)||Number(claim(e,'P2047')[0]?.amount)||'',mpa:apple?.contentAdvisoryRating||'',genre:names('P136')||apple?.primaryGenreName||'',cast:names('P161'),synopsis,poster:apple?.artworkUrl100||freePoster||p?.thumbnail?.source||'',critics:rt,audience:aud,rtSource:typeof rtId==='string'&&/^[a-zA-Z0-9_/-]+$/.test(rtId)?'https://www.rottentomatoes.com/'+rtId:'',stream:apple?.trackViewUrl?'Apple TV listing (availability may vary)':'',source:p?.fullurl||apple?.trackViewUrl||'',storeUrl:apple?.trackViewUrl||'',synopsisSource:apple?.shortDescription||apple?.longDescription?'Apple TV':'Wikipedia',aiSynopsis:false,lookupId:id,lookupYear:yearFrom(p||{title:'',extract:''})||String(apple?.releaseDate||'').slice(0,4)};
  if(!p&&facts.cast===''){try{const ws=await search(facts.title+(facts.lookupYear?' ('+facts.lookupYear+')':''));const match=ws.find(r=>r.id.startsWith('wiki:')&&norm(r.title)===norm(facts.title)&&(!r.year||r.year===facts.lookupYear));if(match)return await detail(match.id,apple?.trackId,facts.title,facts.lookupYear);}catch{}}
  return facts;
 }
@@ -58,6 +66,7 @@ Deno.serve(async req=>{
  const auth=await fetch(Deno.env.get('SUPABASE_URL')+'/rest/v1/northrup_movie_libraries?select=id&id=eq.'+body.libraryId,{headers:{apikey:apiKey,'x-client-info':key},signal:AbortSignal.timeout(5000)});
  if(!auth.ok||(await auth.json()).length!==1)return reply({error:'Private library access is invalid.'},403);
  const term=clean(body.title,180);
+ if(body.action==='poster'){if(term.length<2)return reply({poster:'',storeUrl:''});return reply(await posterLookup(term,clean(body.year,4)));}
  if(body.action==='search'){if(term.length<2)return reply({results:[]});return reply({results:await search(term)});}
  if(body.action==='detail'&&/^(wiki|apple):\d{1,12}$/.test(body.id||''))return reply({movie:await detail(body.id,body.appleId,term,clean(body.year,4))});
  return reply({error:'Unknown lookup request.'},400);
